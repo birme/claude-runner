@@ -47,7 +47,11 @@ Built for [Eyevinn Open Source Cloud](https://www.osaas.io).
 
 ```bash
 docker build -t claude-runner .
+```
 
+The Claude Code CLI version is pinned in the `Dockerfile` (`ARG CLAUDE_CODE_VERSION`, minimum 2.1.345) and printed on the first lines of every run log. To bump it, change the default or pass `--build-arg CLAUDE_CODE_VERSION=x.y.z`, then rebuild and re-deploy.
+
+```bash
 docker run --rm \
   -e ANTHROPIC_API_KEY="sk-ant-..." \
   -e SOURCE_URL="https://github.com/myorg/my-agent-repo" \
