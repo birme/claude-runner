@@ -16,6 +16,7 @@ if [ "$(id -u)" = "0" ]; then
 fi
 
 echo "=== claude-runner ==="
+echo "Claude Code: $(claude --version 2>&1 | head -n 1 || true)"
 echo "Starting at $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 
 # ------------------------------------------------------------------

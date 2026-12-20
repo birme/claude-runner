@@ -92,6 +92,46 @@ CFG="$(git config --global --list; cat "${TMP}/repo/.git/config"; git -C "${TMP}
 check "no token in git config or remote URL" '! echo "${CFG}" | grep -qE "ghs_|static_TOKEN"'
 check "entrypoint never embeds a token in URL/insteadOf" '! grep -v "^ *#" "${ROOT}/scripts/entrypoint.sh" | grep -qE "x-access-token|insteadOf|://[^ ]*\$\{?GIT_TOKEN"'
 
+# --- Claude Code CLI version pin and banner ------------------------------
+MIN_CLAUDE_VERSION="2.1.345"
+# numeric semver compare: returns 0 when $1 >= $2
+semver_ge() {
+  local IFS=. a b i
+  read -ra a <<< "$1"; read -ra b <<< "$2"
+  for i in 0 1 2; do
+    if (( 10#${a[i]:-0} > 10#${b[i]:-0} )); then return 0; fi
+    if (( 10#${a[i]:-0} < 10#${b[i]:-0} )); then return 1; fi
+  done
+  return 0
+}
+check "semver gate: equal version passes" 'semver_ge 2.1.345 "${MIN_CLAUDE_VERSION}"'
+check "semver gate: newer patch passes (numeric, 2.1.1000 > 2.1.345)" 'semver_ge 2.1.1000 "${MIN_CLAUDE_VERSION}"'
+check "semver gate: newer minor passes" 'semver_ge 2.2.0 "${MIN_CLAUDE_VERSION}"'
+check "semver gate: older patch fails" '! semver_ge 2.1.344 "${MIN_CLAUDE_VERSION}"'
+check "semver gate: older minor fails" '! semver_ge 2.0.999 "${MIN_CLAUDE_VERSION}"'
+
+PINNED=$(sed -n 's/^ARG CLAUDE_CODE_VERSION=\([0-9][0-9.]*\)$/\1/p' "${ROOT}/Dockerfile")
+check "Dockerfile pins an explicit CLAUDE_CODE_VERSION" '[ -n "${PINNED}" ]'
+check "Dockerfile pinned version >= ${MIN_CLAUDE_VERSION}" 'semver_ge "${PINNED}" "${MIN_CLAUDE_VERSION}"'
+check "Dockerfile installs the pinned version" 'grep -q "npm install -g @anthropic-ai/claude-code@\${CLAUDE_CODE_VERSION}" "${ROOT}/Dockerfile"'
+
+# Stub claude: prints a version, honours STUB_CLAUDE_VERSION
+mkdir -p "${TMP}/bin"
+printf '#!/bin/sh\n[ "$1" = "--version" ] && echo "${STUB_CLAUDE_VERSION:-2.1.353} (Claude Code)"\n' > "${TMP}/bin/claude"
+chmod +x "${TMP}/bin/claude"
+OUT=$(PATH="${TMP}/bin:${PATH}" claude --version)
+check "stub claude version passes the gate" 'semver_ge "${OUT%% *}" "${MIN_CLAUDE_VERSION}"'
+OUT=$(STUB_CLAUDE_VERSION=2.1.300 PATH="${TMP}/bin:${PATH}" claude --version)
+check "stub claude older than minimum fails the gate" '! semver_ge "${OUT%% *}" "${MIN_CLAUDE_VERSION}"'
+
+# Entrypoint banner (stops at env validation, before any clone or model call)
+if [ "$(id -u)" != "0" ]; then
+  OUT=$(env -i PATH="${TMP}/bin:${PATH}" HOME="${TMP}" bash "${ROOT}/scripts/entrypoint.sh" 2>&1)
+  check "entrypoint prints the Claude Code version after the banner" 'echo "${OUT}" | sed -n 1,3p | grep -qx "Claude Code: 2.1.353 (Claude Code)"'
+  OUT=$(env -i PATH="/usr/bin:/bin" HOME="${TMP}" bash "${ROOT}/scripts/entrypoint.sh" 2>&1)
+  check "entrypoint still runs when claude --version fails" 'echo "${OUT}" | grep -q "ERROR: Either ANTHROPIC_API_KEY"'
+fi
+
 echo ""
 echo "${PASSES} passed, ${FAILS} failed"
 [ ${FAILS} -eq 0 ]
