@@ -132,6 +132,37 @@ if [ "$(id -u)" != "0" ]; then
   check "entrypoint still runs when claude --version fails" 'echo "${OUT}" | grep -q "ERROR: Either ANTHROPIC_API_KEY"'
 fi
 
+# --- prompt must not be consumed by variadic flags (#20) ----------------
+# Run the real entrypoint with /usercontent redirected into TMP, stub git and a
+# claude stub that records its argv one argument per line.
+mkdir -p "${TMP}/argvbin" "${TMP}/uc"
+sed "s#/usercontent#${TMP}/uc#g" "${ROOT}/scripts/entrypoint.sh" > "${TMP}/entrypoint-under-test.sh"
+printf '#!/bin/sh\nexit 0\n' > "${TMP}/argvbin/git"
+printf '#!/bin/sh\n[ "$1" = "--version" ] && { echo "2.1.353 (Claude Code)"; exit 0; }\nprintf "%%s\\n" "$@" > "${ARGV_OUT}"\n' > "${TMP}/argvbin/claude"
+chmod +x "${TMP}/argvbin/git" "${TMP}/argvbin/claude"
+run_entry() { # args: extra env assignments; PROMPT comes from $P
+  rm -f "${TMP}/argv"
+  env -i PATH="${TMP}/argvbin:/usr/bin:/bin:$(dirname "$(command -v node)")" HOME="${TMP}/home" ARGV_OUT="${TMP}/argv" \
+    ANTHROPIC_API_KEY=x SOURCE_URL=https://example.invalid/r.git PROMPT="${P}" VERBOSE=0 "$@" \
+    bash "${TMP}/entrypoint-under-test.sh" >/dev/null 2>&1
+}
+# the prompt must be the tail of argv, directly preceded by the "--" separator
+prompt_ok() { local n; n=$(printf '%s\n' "$1" | wc -l); [ "$(tail -n $((n+1)) "${TMP}/argv")" = "$(printf '%s\n%s' -- "$1")" ]; }
+if [ "$(id -u)" != "0" ]; then
+  P="hello world"
+  run_entry ALLOWEDTOOLS="Bash,Read,Write"
+  check "ALLOWEDTOOLS: prompt follows -- and is not a tool value" 'grep -qx -- "--allowedTools" "${TMP}/argv" && prompt_ok "hello world"'
+  run_entry DISALLOWEDTOOLS="Bash,Edit"
+  check "DISALLOWEDTOOLS: prompt follows -- and is not a tool value" 'grep -qx -- "--disallowedTools" "${TMP}/argv" && prompt_ok "hello world"'
+  run_entry ALLOWEDTOOLS="Bash,Read" DISALLOWEDTOOLS="Edit"
+  check "both set: prompt follows --" 'prompt_ok "hello world"'
+  run_entry
+  check "neither set: argv unchanged (no --)" '[ "$(cat "${TMP}/argv")" = "$(printf "%s\n" --print --dangerously-skip-permissions "hello world")" ]'
+  P=$'-rf "quoted" it'"'"'s\nsecond line'
+  run_entry ALLOWEDTOOLS="Bash"
+  check "awkward prompt (dash, quotes, newline) arrives intact" 'prompt_ok "${P}"'
+fi
+
 echo ""
 echo "${PASSES} passed, ${FAILS} failed"
 [ ${FAILS} -eq 0 ]
