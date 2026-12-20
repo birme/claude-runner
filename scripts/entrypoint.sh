@@ -289,6 +289,16 @@ if [ -n "${DISALLOWEDTOOLS}" ]; then
   CLAUDE_ARGS+=("--disallowedTools" "${DISALLOWEDTOOLS}")
 fi
 
+# --allowedTools, --disallowedTools (and --add-dir, --mcp-config) are variadic
+# (<tools...>): they keep consuming following positional arguments, so a prompt
+# placed right after them is read as one more tool name and the CLI fails with
+# "Input must be provided either through stdin or as a prompt argument". The
+# "--" end-of-options separator makes the prompt unambiguous. It is only added
+# when one of those flags is present, so runs without them are unchanged.
+if [ -n "${ALLOWEDTOOLS}" ] || [ -n "${DISALLOWEDTOOLS}" ]; then
+  CLAUDE_ARGS+=("--")
+fi
+
 # ------------------------------------------------------------------
 # 7. Run the Claude session
 # ------------------------------------------------------------------
