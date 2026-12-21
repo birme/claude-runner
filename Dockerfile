@@ -24,13 +24,13 @@ RUN curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
     && rm -rf /var/lib/apt/lists/*
 
 # Install Claude Code CLI globally, pinned to an explicit version.
-# Minimum supported: 2.1.345. From 2027-02-16 auto mode safety checks are
+# Minimum supported: 2.1.345. Opus 5.6 needs 2.1.354 or later. From 2027-02-16 auto mode safety checks are
 # server-side only (Anthropic notice 2026-12-18), so older CLIs may have
 # actions blocked. tests/run.sh fails if this default drops below the minimum.
 # To bump: pick a release from `npm view @anthropic-ai/claude-code versions`,
 # change the default below (or build with --build-arg CLAUDE_CODE_VERSION=x.y.z)
 # and rebuild. The version is printed at the top of every run log.
-ARG CLAUDE_CODE_VERSION=2.1.353
+ARG CLAUDE_CODE_VERSION=2.1.354
 RUN npm install -g @anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}
 
 # Install nvm for the node user so agents can install/switch Node versions.
