@@ -15,6 +15,16 @@ if [ "$(id -u)" = "0" ]; then
   exec runuser -u node -- "$0" "$@"
 fi
 
+# Never let git prompt: a prompt echoes the remote URL.
+export GIT_TERMINAL_PROMPT=0
+
+# Masks credentials in anything printed (see redact.js). RUNNER_MASK_EXTRA holds
+# values that are no longer in the environment; it is not exported.
+RUNNER_MASK_EXTRA=""
+mask() { RUNNER_MASK_EXTRA="${RUNNER_MASK_EXTRA}" node /runner/redact.js "$@"; }
+add_mask() { RUNNER_MASK_EXTRA="${RUNNER_MASK_EXTRA}${1}"$'\n'; }
+urldecode() { local s="${1//\\/\\\\}"; printf '%b' "${s//%/\\x}"; }
+
 echo "=== claude-runner ==="
 echo "Claude Code: $(claude --version 2>&1 | head -n 1 || true)"
 echo "Starting at $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
@@ -46,12 +56,14 @@ ALLOWEDTOOLS="${ALLOWEDTOOLS:-}"
 DISALLOWEDTOOLS="${DISALLOWEDTOOLS:-}"
 SUB_PATH="${SUB_PATH:-}"
 
-echo "Source:      ${SOURCE_URL}"
-echo "Model:       ${MODEL:-<default>}"
-echo "Max turns:   ${MAX_TURNS:-<unlimited>}"
-echo "Sub path:    ${SUB_PATH:-<root>}"
-echo "Auth method: ${ANTHROPIC_API_KEY:+API Key}${CLAUDE_CODE_OAUTH_TOKEN:+OAuth Token}"
-echo "===================="
+{
+  echo "Source:      ${SOURCE_URL}"
+  echo "Model:       ${MODEL:-<default>}"
+  echo "Max turns:   ${MAX_TURNS:-<unlimited>}"
+  echo "Sub path:    ${SUB_PATH:-<root>}"
+  echo "Auth method: ${ANTHROPIC_API_KEY:+API Key}${CLAUDE_CODE_OAUTH_TOKEN:+OAuth Token}"
+  echo "===================="
+} | mask
 
 # ------------------------------------------------------------------
 # 2. Clone the repository
@@ -69,6 +81,31 @@ fi
 
 # Determine the git token to use
 export GIT_TOKEN="${GIT_TOKEN:-${GITHUB_TOKEN:-}}"
+
+# Take credentials out of an http(s) SOURCE_URL before git sees it. The
+# credential helper below supplies them, so they never reach the remote URL.
+URL_USERINFO_RE='^([Hh][Tt][Tt][Pp][Ss]?://)([^/?#]*)@(.*)$'
+if [[ "${SOURCE_URL}" =~ ${URL_USERINFO_RE} ]]; then
+  SOURCE_URL="${BASH_REMATCH[1]}${BASH_REMATCH[3]}"
+  _userinfo="${BASH_REMATCH[2]}"
+  _user="${_userinfo%%:*}"
+  _pass=""
+  if [[ "${_userinfo}" == *:* ]]; then _pass="${_userinfo#*:}"; fi
+  if [ -z "${_pass}" ] || [ "${_pass}" = "x-oauth-basic" ]; then
+    _token=$(urldecode "${_user}")
+    _user="x"
+  else
+    _token=$(urldecode "${_pass}")
+    _user=$(urldecode "${_user}")
+  fi
+  add_mask "${_token}"
+  if [ -z "${GIT_TOKEN}" ]; then
+    export GIT_TOKEN="${_token}"
+    export RUNNER_GIT_USERNAME="${_user}"
+  fi
+  unset _userinfo _user _pass _token
+fi
+add_mask "${GIT_TOKEN}"
 
 # Token file for GitHub-connection refresh (see token-refresh.sh). Lives on tmpfs when
 # available. The credential helper prefers this file over GIT_TOKEN when it exists.
@@ -101,7 +138,7 @@ if [ -n "${GIT_TOKEN_FILE:-}" ] && [ -s "${GIT_TOKEN_FILE}" ]; then
 else
   _token="${GIT_TOKEN:-}"
 fi
-echo "username=x"
+echo "username=${RUNNER_GIT_USERNAME:-x}"
 echo "password=${_token}"
 CRED_EOF
   chmod +x "${GIT_CRED_HELPER}"
@@ -117,7 +154,7 @@ if [ -n "${BRANCH}" ]; then
   echo "Branch: ${BRANCH}"
 fi
 
-git clone "${CLONE_ARGS[@]}" "${SOURCE_URL}" "${WORK_DIR}" 2>&1
+git clone "${CLONE_ARGS[@]}" "${SOURCE_URL}" "${WORK_DIR}" 2>&1 | mask
 echo "Repository cloned successfully."
 
 # Navigate to work directory (optionally into sub-path)
@@ -161,6 +198,8 @@ if [ -n "${OSC_ACCESS_TOKEN:-}" ] && [ -n "${CONFIG_SVC:-}" ]; then
     fi
   fi
 
+  add_mask "${OSC_ACCESS_TOKEN}"
+
   # Refresh the access token via the runner token service
   REFRESH_RESULT=$(curl -sf -X POST \
     "https://token.svc.${OSC_ENV:-prod}.osaas.io/runner-token/refresh" \
@@ -182,15 +221,17 @@ if [ -n "${OSC_ACCESS_TOKEN:-}" ] && [ -n "${CONFIG_SVC:-}" ]; then
     valid_exports=$(echo "${config_env_output}" | grep "^export [A-Za-z_][A-Za-z0-9_]*=" || true)
     if [ -n "${valid_exports}" ]; then
       eval "${valid_exports}"
+      # names only: redact.js masks the values of the variables loaded here
+      export RUNNER_CONFIG_VARS="$(echo "${valid_exports}" | sed -n 's/^export \([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' | tr '\n' ' ')"
       var_count=$(echo "${valid_exports}" | wc -l | tr -d ' ')
       echo "[CONFIG] Loaded ${var_count} environment variable(s)"
     else
       echo "[CONFIG] WARNING: Config service returned success but no valid export statements."
-      echo "[CONFIG] Raw output: ${config_env_output}"
+      echo "[CONFIG] Raw output: ${config_env_output}" | mask --config
     fi
   else
     echo "[CONFIG] ERROR: Failed to load config from '${CONFIG_SVC}' (exit code ${config_exit})."
-    echo "[CONFIG] Raw output: ${config_env_output}"
+    echo "[CONFIG] Raw output: ${config_env_output}" | mask --config
     if echo "${config_env_output}" | grep -qi "expired\|unauthorized\|401"; then
       echo "[CONFIG] Your OSC_ACCESS_TOKEN may have expired. Refresh it and retry."
     fi
@@ -244,7 +285,7 @@ if [ -n "${OSC_ACCESS_TOKEN:-}" ]; then
   if ! claude mcp add-json --scope user OSC "$(jq -nc \
       --arg url "${OSC_MCP_URL:-https://mcp.osaas.io/mcp}" \
       --arg auth "Bearer ${OSC_ACCESS_TOKEN}" \
-      '{type:"http", url:$url, headers:{Authorization:$auth}}')"; then
+      '{type:"http", url:$url, headers:{Authorization:$auth}}')" 2>&1 | mask; then
     echo "ERROR: 'claude mcp add-json' failed to register OSC MCP server" >&2
     exit 1
   fi
@@ -254,7 +295,7 @@ if [ -n "${OSC_ACCESS_TOKEN:-}" ]; then
     echo "ERROR: OSC MCP server registration did not stick — 'claude mcp list' did not return OSC" >&2
     exit 1
   fi
-  echo "OSC MCP server configured (${OSC_MCP_URL:-https://mcp.osaas.io/mcp})"
+  echo "OSC MCP server configured (${OSC_MCP_URL:-https://mcp.osaas.io/mcp})" | mask
 fi
 
 # ------------------------------------------------------------------
@@ -305,7 +346,7 @@ fi
 
 echo ""
 echo "=== Claude session starting ==="
-echo "Prompt: ${PROMPT}"
+echo "Prompt: ${PROMPT}" | mask
 echo "================================"
 echo ""
 
@@ -321,12 +362,13 @@ export DISABLE_AUTOUPDATER=1
 # to skip the formatter and emit raw JSONL (useful for log shipping).
 if [ "${STREAM_JSON_ENABLED}" = "1" ] && [ "${RAW_JSON:-}" != "1" ] && [ "${RAW_JSON:-}" != "true" ]; then
   set +e
-  claude "${CLAUDE_ARGS[@]}" "${PROMPT}" | node /runner/format-stream.js
+  RUNNER_MASK_EXTRA="${RUNNER_MASK_EXTRA}" node /runner/redact.js --run-stderr -- \
+    claude "${CLAUDE_ARGS[@]}" "${PROMPT}" | RUNNER_MASK_EXTRA="${RUNNER_MASK_EXTRA}" node /runner/format-stream.js
   EXIT_CODE=${PIPESTATUS[0]}
   set -e
 else
   set +e
-  claude "${CLAUDE_ARGS[@]}" "${PROMPT}"
+  mask --run -- claude "${CLAUDE_ARGS[@]}" "${PROMPT}"
   EXIT_CODE=$?
   set -e
 fi

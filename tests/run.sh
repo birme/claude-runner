@@ -136,7 +136,7 @@ fi
 # Run the real entrypoint with /usercontent redirected into TMP, stub git and a
 # claude stub that records its argv one argument per line.
 mkdir -p "${TMP}/argvbin" "${TMP}/uc"
-sed "s#/usercontent#${TMP}/uc#g" "${ROOT}/scripts/entrypoint.sh" > "${TMP}/entrypoint-under-test.sh"
+sed -e "s#/usercontent#${TMP}/uc#g" -e "s#/runner/#${ROOT}/scripts/#g" "${ROOT}/scripts/entrypoint.sh" > "${TMP}/entrypoint-under-test.sh"
 printf '#!/bin/sh\nexit 0\n' > "${TMP}/argvbin/git"
 printf '#!/bin/sh\n[ "$1" = "--version" ] && { echo "2.1.353 (Claude Code)"; exit 0; }\nprintf "%%s\\n" "$@" > "${ARGV_OUT}"\n' > "${TMP}/argvbin/claude"
 chmod +x "${TMP}/argvbin/git" "${TMP}/argvbin/claude"
@@ -162,6 +162,9 @@ if [ "$(id -u)" != "0" ]; then
   run_entry ALLOWEDTOOLS="Bash"
   check "awkward prompt (dash, quotes, newline) arrives intact" 'prompt_ok "${P}"'
 fi
+
+# --- no credential in the runner's output ---------------------------------
+check "mask tests pass" 'bash "${ROOT}/tests/mask.sh"'
 
 echo ""
 echo "${PASSES} passed, ${FAILS} failed"
