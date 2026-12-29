@@ -6,11 +6,17 @@
 // stays safe if the upstream accidentally mixes plain text with JSONL.
 
 const readline = require('readline');
+const { createRedactor } = require('./redact');
+
+// Masked before truncating, so a cut can never leave part of a credential.
+const redact = createRedactor();
+const log = (line) => console.log(redact(line));
 
 const rl = readline.createInterface({ input: process.stdin });
 
 function truncate(s, n) {
   if (typeof s !== 'string') return '';
+  s = redact(s);
   if (s.length <= n) return s;
   return s.slice(0, n) + `… [${s.length - n} more chars]`;
 }
@@ -51,7 +57,7 @@ rl.on('line', (raw) => {
   try {
     evt = JSON.parse(line);
   } catch {
-    console.log(line);
+    log(line);
     return;
   }
 
@@ -60,16 +66,16 @@ rl.on('line', (raw) => {
       if (evt.subtype === 'init') {
         const model = evt.model || '<default>';
         const session = evt.session_id || '';
-        console.log(`[init] model=${model} session=${session}`);
+        log(`[init] model=${model} session=${session}`);
         if (Array.isArray(evt.tools) && evt.tools.length) {
-          console.log(`[init] tools=${evt.tools.join(',')}`);
+          log(`[init] tools=${evt.tools.join(',')}`);
         }
         if (Array.isArray(evt.mcp_servers) && evt.mcp_servers.length) {
           const names = evt.mcp_servers.map((s) => s.name || JSON.stringify(s));
-          console.log(`[init] mcp_servers=${names.join(',')}`);
+          log(`[init] mcp_servers=${names.join(',')}`);
         }
       } else {
-        console.log(`[system] ${evt.subtype || ''}`);
+        log(`[system] ${evt.subtype || ''}`);
       }
       break;
     }
@@ -78,17 +84,17 @@ rl.on('line', (raw) => {
       const content = evt.message?.content || [];
       for (const c of content) {
         if (c.type === 'text') {
-          if (c.text) console.log(c.text);
+          if (c.text) log(c.text);
         } else if (c.type === 'tool_use') {
           const name = c.name || 'tool';
           const arg = formatToolInput(c.input);
           if (arg) {
-            console.log(`[tool_use] ${name} — ${truncate(arg, 300)}`);
+            log(`[tool_use] ${name} — ${truncate(arg, 300)}`);
           } else {
-            console.log(`[tool_use] ${name}`);
+            log(`[tool_use] ${name}`);
           }
         } else if (c.type === 'thinking' && c.thinking) {
-          console.log(`[thinking] ${truncate(c.thinking, 400)}`);
+          log(`[thinking] ${truncate(c.thinking, 400)}`);
         }
       }
       break;
@@ -100,7 +106,7 @@ rl.on('line', (raw) => {
         if (c.type === 'tool_result') {
           const body = formatToolResultContent(c.content);
           const tag = c.is_error ? 'tool_error' : 'tool_result';
-          console.log(`[${tag}] ${truncate(body, 500)}`);
+          log(`[${tag}] ${truncate(body, 500)}`);
         }
       }
       break;
@@ -116,10 +122,10 @@ rl.on('line', (raw) => {
         : '';
       const turns = evt.num_turns !== undefined ? `turns=${evt.num_turns}` : '';
       const parts = [subtype, turns, durSec, cost].filter(Boolean).join(' ');
-      console.log(`[result] ${parts}`.trimEnd());
+      log(`[result] ${parts}`.trimEnd());
       if (evt.result) {
-        console.log('');
-        console.log(evt.result);
+        log('');
+        log(evt.result);
       }
       break;
     }
@@ -129,7 +135,7 @@ rl.on('line', (raw) => {
       break;
 
     default:
-      console.log(`[${evt.type || 'unknown'}]`);
+      log(`[${evt.type || 'unknown'}]`);
   }
 });
 
